@@ -127,6 +127,27 @@ of MSC, plus `identity.json` with dependency/source/binary hashes. The plugin us
 `@loader_path` to load its adjacent libraries. Set `MELONX_METAL_IR_PLUGIN` to the
 new plugin path for validation. Builds do not execute GPU workloads.
 
+### Conversion target on a Mac
+
+A Mac runs this plugin to stand in for the phone (the Debug Tool's phone route
+and the probes here), so the macOS build converts for the phone's targets by
+default: MSC's minimum deployment target is iOS 17.0, which gives the AIR 2.6 /
+MSL 3.1 libraries a phone gets, and macOS Metal loads them. A shader MSC rejects
+for iOS 17 only because it needs iOS 18 is converted again for iOS 18.0 when the
+simulated phone runs iOS 18 or later: `MELONX_SIM_IOS_VERSION` (as the Debug Tool
+sets it), a current phone when it is unset. `MELONX_METAL_IR_TARGET=macos` selects
+the former macOS 26.0 target (AIR 2.8 / MSL 4.0) for comparisons. The target
+policy is part of `MeloNXMetalIRDependencyIdentity()`, so cached results of one
+policy are not reused under another.
+
+What still differs from a phone: the MSC binary (Apple's macOS library instead of
+the iOS one, same 3.1.1 version) and the GPU driver that compiles the AIR.
+`tests/run_phone_target.py --plugin <libMeloNXMetalIR.dylib> --output <new dir>`
+converts a vertex (raster adapter), a fragment and a globally coherent compute
+stage under each policy, reads the target and AIR/MSL versions of each metallib
+and loads it on this Mac's device (Metal work: run it through the Debug Tool
+queue).
+
 ## iOS
 
 Device loading and performance are not yet validated. The first part of

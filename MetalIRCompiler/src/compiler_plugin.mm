@@ -22,6 +22,24 @@
 // output is the verified adapter path. A shader that MSC rejects only because
 // it needs an iOS 18 target (e.g. globally coherent texture access) is
 // converted again for iOS 18.0, and only when this device runs iOS 18+.
+//
+// A Mac runs this plugin only to stand in for the phone (the Debug Tool's
+// phone route and tests), so it converts for the phone's targets too: the
+// same AIR 2.6 / MSL 3.1 libraries, which macOS Metal loads, and the iOS 18
+// retry when the simulated phone (MELONX_SIM_IOS_VERSION, a current phone
+// when unset) runs iOS 18+. MELONX_METAL_IR_TARGET=macos keeps the former
+// macOS 26.0 target (AIR 2.8 / MSL 4.0) for comparisons.
+static bool convertsForPhone() {
+#if TARGET_OS_IPHONE
+    return true;
+#else
+    static const bool phone=[]() -> bool {
+        const char* target=getenv("MELONX_METAL_IR_TARGET");
+        return !(target&&strcmp(target,"macos")==0);
+    }();
+    return phone;
+#endif
+}
 static bool iOS18TargetRetryAvailable() {
 #if TARGET_OS_IPHONE
     static const bool available=[]() -> bool {
@@ -30,7 +48,12 @@ static bool iOS18TargetRetryAvailable() {
     }();
     return available;
 #else
-    return false;
+    static const bool available=[]() -> bool {
+        if(!convertsForPhone())return false;
+        const char* version=getenv("MELONX_SIM_IOS_VERSION");
+        return !version||!*version||atoi(version)>=18;
+    }();
+    return available;
 #endif
 }
 static bool mscRequiresIOS18Target(IRError* error) {
@@ -44,7 +67,8 @@ static bool mscRequiresIOS18Target(IRError* error) {
 extern "C" __attribute__((visibility("default")))
 const char* MeloNXMetalIRDependencyIdentity() {
     static const std::string identity=std::string(MELONX_METAL_IR_DEPENDENCY_IDENTITY)+
-        (iOS18TargetRetryAvailable() ? "+target=ios17.0,ios18.0-retry" : "+target=ios17.0");
+        (!convertsForPhone() ? "+target=macos26.0" :
+         iOS18TargetRetryAvailable() ? "+target=ios17.0,ios18.0-retry" : "+target=ios17.0");
     return identity.c_str();
 }
 extern "C" __attribute__((visibility("default")))
@@ -262,11 +286,8 @@ int MeloNXCompileMetalIR(const MVKMetalIRCompileRequest* request,MVKMetalIRCompi
     if(root) {
         input=IRObjectCreateFromDXIL((const uint8_t*)dxil.binary.buffer,dxil.binary.size,IRBytecodeOwnershipNone);
         compiler=IRCompilerCreate();IRCompilerSetGlobalRootSignature(compiler,root);IRCompilerIgnoreRootSignature(compiler,true);
-#if TARGET_OS_IPHONE
-        IRCompilerSetMinimumDeploymentTarget(compiler,IROperatingSystem_iOS,"17.0");
-#else
-        IRCompilerSetMinimumDeploymentTarget(compiler,IROperatingSystem_macOS,"26.0");
-#endif
+        if(convertsForPhone())IRCompilerSetMinimumDeploymentTarget(compiler,IROperatingSystem_iOS,"17.0");
+        else IRCompilerSetMinimumDeploymentTarget(compiler,IROperatingSystem_macOS,"26.0");
         IRCompilerSetMinimumGPUFamily(compiler,IRGPUFamilyMetal3);
         uint32_t flags=0;
 #if IR_SUPPORTS_VERSION(4, 0, 0)
@@ -279,7 +300,6 @@ int MeloNXCompileMetalIR(const MVKMetalIRCompileRequest* request,MVKMetalIRCompi
         if(request->executionModel==4&&declaresDualSourceOutput(request->words,request->wordCount))
             IRCompilerSetDualSourceBlendingConfiguration(compiler,IRDualSourceBlendingConfigurationForceEnabled);
         start=std::chrono::steady_clock::now(); { ReplayCompilerPhase trace("apple_converter",request->executionModel); output=IRCompilerAllocCompileAndLink(compiler,nullptr,input,&error); } result->converterMs=elapsed(start);
-#if TARGET_OS_IPHONE
         if(!output&&iOS18TargetRetryAvailable()&&mscRequiresIOS18Target(error)) {
             IRErrorDestroy(error);error=nullptr;
             IRCompilerSetMinimumDeploymentTarget(compiler,IROperatingSystem_iOS,"18.0");
@@ -291,7 +311,6 @@ int MeloNXCompileMetalIR(const MVKMetalIRCompileRequest* request,MVKMetalIRCompi
             result->converterMs+=elapsed(start);
             fprintf(stderr,"MetalIR iOS 18 target retry: stage=%u %s\n",request->executionModel,output?"converted":"rejected");
         }
-#endif
         if(output) {
             auto actualStage=IRObjectGetMetalIRShaderStage(output);
             reflection=IRShaderReflectionCreate();
